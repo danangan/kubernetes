@@ -17,6 +17,7 @@ limitations under the License.
 package retry
 
 import (
+	"context"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -46,8 +47,15 @@ var DefaultBackoff = wait.Backoff{
 // according to the provided function. backoff defines the maximum retries and the wait
 // interval between two retries.
 func OnError(backoff wait.Backoff, retriable func(error) bool, fn func() error) error {
+	return OnErrorWithContext(context.Background(), backoff, retriable, fn)
+}
+
+// OnErrorWithContext is like OnError, but it also accepts a context that is
+// plumbed through to wait.ExponentialBackoffWithContext, allowing the wait between
+// retries to be interrupted when the context is cancelled (e.g. during shutdown).
+func OnErrorWithContext(ctx context.Context, backoff wait.Backoff, retriable func(error) bool, fn func() error) error {
 	var lastErr error
-	err := wait.ExponentialBackoff(backoff, func() (bool, error) {
+	err := wait.ExponentialBackoffWithContext(ctx, backoff, func(ctx context.Context) (bool, error) {
 		err := fn()
 		switch {
 		case err == nil:
@@ -101,5 +109,40 @@ func OnError(backoff wait.Backoff, retriable func(error) bool, fn func() error) 
 //
 // TODO: Make Backoff an interface?
 func RetryOnConflict(backoff wait.Backoff, fn func() error) error {
-	return OnError(backoff, errors.IsConflict, fn)
+	return OnErrorWithContext(context.Background(), backoff, errors.IsConflict, fn)
+}
+
+// RetryOnConflictWithContext is like RetryOnConflict, but it also accepts a context
+// that is plumbed through to wait.ExponentialBackoffWithContext, allowing the wait
+// between retries to be interrupted when the context is cancelled (e.g. during
+// shutdown).
+//
+//	err := retry.RetryOnConflictWithContext(ctx, retry.DefaultRetry, func() error {
+//	    // Fetch the resource here; you need to refetch it on every try, since
+//	    // if you got a conflict on the last update attempt then you need to get
+//	    // the current version before making your own changes.
+//	    pod, err := c.Pods("mynamespace").Get(name, metav1.GetOptions{})
+//	    if err != nil {
+//	        return err
+//	    }
+//
+//	    // Make whatever updates to the resource are needed
+//	    pod.Status.Phase = v1.PodFailed
+//
+//	    // Try to update
+//	    _, err = c.Pods("mynamespace").UpdateStatus(pod)
+//	    // You have to return err itself here (not wrapped inside another error)
+//	    // so that RetryOnConflict can identify it correctly.
+//	    return err
+//	})
+//	if err != nil {
+//	    // May be conflict if max retries were hit, or may be something unrelated
+//	    // like permissions or a network error
+//	    return err
+//	}
+//	...
+//
+// TODO: Make Backoff an interface?
+func RetryOnConflictWithContext(ctx context.Context, backoff wait.Backoff, fn func() error) error {
+	return OnErrorWithContext(ctx, backoff, errors.IsConflict, fn)
 }
