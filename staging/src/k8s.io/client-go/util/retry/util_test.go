@@ -21,6 +21,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -78,5 +79,34 @@ func TestRetryOnConflictPreservesContextErrorWithoutLastError(t *testing.T) {
 	})
 	if !stderrors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestOnErrorWithContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	calls := 0
+	started := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- OnErrorWithContext(ctx, wait.Backoff{Steps: 2, Duration: time.Hour}, func(error) bool {
+			return true
+		}, func(context.Context) error {
+			calls++
+			close(started)
+			return fmt.Errorf("retryable")
+		})
+	}()
+
+	<-started
+	cancel()
+	select {
+	case <-errCh:
+	case <-time.After(time.Second):
+		t.Fatal("retry did not stop after context cancellation")
+	}
+	if calls != 1 {
+		t.Fatalf("expected one attempt, got %d", calls)
 	}
 }

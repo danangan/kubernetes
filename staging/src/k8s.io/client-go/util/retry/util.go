@@ -17,6 +17,7 @@ limitations under the License.
 package retry
 
 import (
+	"context"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -46,9 +47,18 @@ var DefaultBackoff = wait.Backoff{
 // according to the provided function. backoff defines the maximum retries and the wait
 // interval between two retries.
 func OnError(backoff wait.Backoff, retriable func(error) bool, fn func() error) error {
+	return OnErrorWithContext(context.Background(), backoff, retriable, func(context.Context) error {
+		return fn()
+	})
+}
+
+// OnErrorWithContext allows the caller to retry fn in case the error returned by fn is retriable
+// according to the provided function. The context is checked before each attempt and while
+// waiting between attempts.
+func OnErrorWithContext(ctx context.Context, backoff wait.Backoff, retriable func(error) bool, fn func(context.Context) error) error {
 	var lastErr error
-	err := wait.ExponentialBackoff(backoff, func() (bool, error) {
-		err := fn()
+	err := wait.ExponentialBackoffWithContext(ctx, backoff, func(ctx context.Context) (bool, error) {
+		err := fn(ctx)
 		switch {
 		case err == nil:
 			return true, nil
@@ -101,5 +111,13 @@ func OnError(backoff wait.Backoff, retriable func(error) bool, fn func() error) 
 //
 // TODO: Make Backoff an interface?
 func RetryOnConflict(backoff wait.Backoff, fn func() error) error {
-	return OnError(backoff, errors.IsConflict, fn)
+	return RetryOnConflictWithContext(context.Background(), backoff, func(context.Context) error {
+		return fn()
+	})
+}
+
+// RetryOnConflictWithContext retries fn when it returns a conflict. The context is checked
+// before each attempt and while waiting between attempts.
+func RetryOnConflictWithContext(ctx context.Context, backoff wait.Backoff, fn func(context.Context) error) error {
+	return OnErrorWithContext(ctx, backoff, errors.IsConflict, fn)
 }
